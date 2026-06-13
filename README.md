@@ -15,7 +15,9 @@
 | 权重目录 | `/home/nvidia/stephen/02-weight/pi05_libero` |
 | GPU | `NVIDIA Thor`，`torch.cuda.is_available() == True` |
 | PyTorch 稳态延迟 | **~136 ms**（模型）/ **~144 ms**（端到端），见 §7 |
+| PyTorch 稳态显存 | **~7.5 GB**（`torch.cuda.memory_allocated`），见 §7 |
 | TensorRT 稳态延迟 | **~85 ms**（模型）/ **~90 ms**（端到端），见 §8 |
+| TensorRT 稳态显存 | **~4228 MiB**（`nvidia-smi` 进程显存），GPU-Util **~98%**，见 §8 |
 
 ## 仓库结构
 
@@ -203,9 +205,27 @@ Actions shape: (10, 7)
 Test completed successfully!
 ```
 
-### 确认 GPU 在用
+稳态显存（模型加载后、warmup 完成后）：
 
-推理时另开终端 `watch -n0.5 nvidia-smi`，应看到显存占用约 **7–15 GB**。
+```bash
+python3 -c "import torch; print(f'memory_allocated: {torch.cuda.memory_allocated()/1e9:.2f} GB')"
+# 实测约 7.48 GB
+```
+
+### 显存与 GPU 监控
+
+推理时在**另一终端**观察（建议在 warmup 结束、稳态 `test runs` 进行时截图）：
+
+```bash
+watch -n0.5 nvidia-smi
+```
+
+Thor 上汇总行 `Memory-Usage` 可能显示 `Not Supported`，以 **Processes** 表中 `python3` 的 **GPU Memory (MiB)** 为准。
+
+| 指标 | PyTorch 路径 | 说明 |
+|------|-------------|------|
+| `torch.cuda.memory_allocated()` | ~7.5 GB | PyTorch 张量占用 |
+| `nvidia-smi` 进程显存 | 约 7–8 GB | 含 CUDA context 等，略高于 allocated |
 
 ```bash
 python3 -c "import torch; print(torch.cuda.get_device_name(0)); print(torch.cuda.memory_allocated()/1e9, 'GB')"
@@ -314,10 +334,31 @@ Model inference time: 85.30 ± 2.58 ms
 Test completed successfully!
 ```
 
-| 模式 | 模型推理 | 端到端 | 相对 PyTorch |
-|------|----------|--------|--------------|
-| PyTorch GPU（§7） | ~136 ms | ~144 ms | 基准 |
-| TensorRT（本节） | **~85 ms** | **~90 ms** | 约 **1.6×** 加速 |
+稳态显存与 GPU 利用率（TensorRT 推理 `--num-test-runs 50` 期间，`nvidia-smi` 快照 2026-06-13）：
+
+| 指标 | 数值 |
+|------|------|
+| 进程显存（`python3`） | **4228 MiB**（≈ 4.1 GB） |
+| GPU-Util | **98%** |
+| 功耗 / 温度 | 44 W / 52°C |
+
+```
+|  GPU  Name                 Persistence-M | ... GPU-Util  Compute M. |
+|   0  NVIDIA Thor            ...          |     98%      Default     |
+|  GPU   PID   Process name                        GPU Memory          |
+|    0  7842   python3                                4228MiB         |
+```
+
+TensorRT 稳态进程显存低于 PyTorch（§7），因核心前向由 engine 执行；但仍需先加载 `model.safetensors` 建 Policy，故不是零显存。
+
+### 8.6 延迟与资源对比
+
+| 模式 | 模型推理 | 端到端 | 显存（稳态） | GPU-Util | 相对 PyTorch |
+|------|----------|--------|--------------|----------|--------------|
+| PyTorch GPU（§7） | ~136 ms | ~144 ms | ~7.5 GB（allocated） | 较高 | 基准 |
+| TensorRT（本节） | **~85 ms** | **~90 ms** | **~4228 MiB**（smi） | **~98%** | 延迟约 **1.6×** 加速 |
+
+> `memory_allocated()` 与 `nvidia-smi` 统计口径不同：前者是 PyTorch 张量，后者是驱动看到的进程总 GPU 显存（含 TRT workspace、CUDA context 等）。磁盘上 `model.safetensors` 约 13.5 GB，GPU 推理为 bf16/fp8 等格式，显存远小于文件体积。
 
 ---
 
